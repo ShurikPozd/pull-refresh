@@ -1,0 +1,23 @@
+:root{color-scheme:light dark;--bg:light-dark(#fdfbfa,#231c19);--ink:light-dark(#2a1f1a,#f3eae5);--mut:light-dark(#6b5a51,#bfaca2);--line:light-dark(#eadfd9,#43362f);--main:light-dark(#b4532a,#f3a27a);--knob:light-dark(#fff,#231c19)}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+/* ширина жёсткая: окошко Chrome подстраивается под страницу, на Mac без неё оно сжимается */
+html{overflow-x:hidden}
+body{margin:0;width:360px;background:var(--bg);color:var(--ink);font:16px/1.4 "Segoe UI Variable Text","Segoe UI",-apple-system,system-ui,sans-serif}
+header{display:flex;align-items:center;gap:12px;padding:16px;border-bottom:1px solid var(--line)}
+header img{width:40px;height:40px;display:block}
+h1{font-size:21px;line-height:1.2;margin:0;font-weight:700}
+b{font-weight:600;display:block}
+p{margin:0}
+main{padding:16px}
+.mut{color:var(--mut);font-size:15px}
+.row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px;align-items:center;cursor:pointer}
+#host{display:block;overflow-wrap:anywhere}
+input{appearance:none;width:52px;height:30px;border-radius:15px;background:var(--mut);position:relative;margin:0;cursor:pointer}
+input::after{content:"";position:absolute;width:24px;height:24px;border-radius:50%;background:var(--knob);left:3px;top:3px}
+input:checked{background:var(--main)}
+input:checked::after{left:25px}
+.row:hover input{filter:brightness(1.08)}
+.row:active input{transform:scale(.97)}
+:focus-visible{outline:3px solid var(--main);outline-offset:2px}
+@media(prefers-reduced-motion:no-preference){input{transition:background .15s,transform .1s}input::after{transition:left .15s}}
