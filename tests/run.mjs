@@ -1,5 +1,5 @@
 // Сквозная проверка в настоящем Chrome без окна: node tests/run.mjs. В сеть не ходит.
-// Снимки: PULL_OUT=папка. Одна часть: PULL_PART=1…6.
+// Снимки: PULL_OUT=папка. Одна часть: PULL_PART=1…8.
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -11,7 +11,7 @@ import * as T from "./traces.mjs";
 
 // Части независимы и идут одновременно, у каждой свой Chrome и свой сервер
 if (!process.env.PULL_PART) {
-  const res = await Promise.all([1, 2, 3, 4, 5, 6].map((n) => new Promise((r) => {
+  const res = await Promise.all([1, 2, 3, 4, 5, 6, 7, 8].map((n) => new Promise((r) => {
     const c = spawn(process.execPath, [fileURLToPath(import.meta.url)], { env: { ...process.env, PULL_PART: String(n) } });
     let out = "";
     for (const st of [c.stdout, c.stderr]) st.on("data", (d) => (out += d));
@@ -144,11 +144,19 @@ async function play(sid, events, { x = X, y = Y, side = 0, modifiers = 0, ack = 
 }
 const parse = (s) => s.split(" ").map((e) => e.split(":").map(Number));
 const DRAG = parse(T.slowDragRight); // настоящая медленная протяжка, 1,6 с
-const PULL = DRAG.slice(0, 80);
+const PULL = DRAG.slice(0, 80); // тянут медленно и останавливаются
+const PART_WAY = [[0, 1], [8, 2], ...Array.from({ length: 46 }, () => [8, 4])]; // ведут, но до конца не довели
+const HELD = 1100; // столько после остановки обновления ещё может не быть, мс
 const HAND = T.pulls.map((x) => parse(x.replace(/@\d+/g, ""))); // как тянет человек: коротко и быстро
+// то же, но пальцы не отпустили: ведут до самого быстрого места, тормозят и лежат
+const hold = (e) => {
+  const n = e.findLastIndex(([, d], i) => i && d > e[i - 1][1] * 1.1 && d > 40);
+  const v = e[n][1];
+  return [...e.slice(0, n + 1), [8, Math.round(v * 0.7)], [8, Math.round(v * 0.4)], [8, Math.round(v * 0.15)], [8, 1], [180, 1], [160, -1], [200, 1]];
+};
 const READ = parse(T.reading.replace(/@\d+/g, ""));
 const ring = (sid) => ev(sid, `(()=>{const h=[...document.documentElement.children].find(e=>e.localName==='div'&&e.getAttribute('aria-hidden'));if(!h)return null;const r=h.getBoundingClientRect(),c=getComputedStyle(h);return{x:r.left+r.width/2,y:Math.round(r.top),w:r.width,o:+c.opacity,top:h.checkVisibility({opacityProperty:true})}})()`);
-const reloaded = async (p, was = 1) => until(async () => (await p.loads()) > was, 750);
+const reloaded = async (p, was = 1) => until(async () => (await p.loads()) > was, HELD);
 // одна страница, одна протяжка: обновилась ли
 async function pull(path, { prep, ...o } = {}) {
   const p = await open(path, o);
@@ -184,7 +192,7 @@ try {
     console.log("— потянули");
     p = await open("/plain");
     ok("до жеста страница не изменилась", (await ev(p.sid, "muts")) === 0);
-    await play(p.sid, PULL.slice(0, 33), { ack: false });
+    await play(p.sid, PART_WAY, { ack: false });
     s = await until(() => ring(p.sid), 200);
     await shot(p.sid, "half");
     ok("появился круг, сверху по центру", s && Math.abs(s.x - (await ev(p.sid, "document.documentElement.clientWidth")) / 2) < 1 && s.w === 64 && s.y > -40, s);
@@ -202,16 +210,16 @@ try {
     ok("тянут дальше после обновления: второго нет", (await p.loads()) === 2, await p.loads());
     await p.close();
     await yes("короткая страница без прокрутки", "/short");
-    const missed = [];
-    for (const [i, e] of HAND.entries()) {
-      p = await open("/plain");
-      await play(p.sid, e.slice(0, 90));
-      if (!(await reloaded(p))) missed.push([i + 1, await ev(p.sid, "wheels")]);
-      await p.close();
-    }
-    ok("восемь настоящих жестов: обновилась каждый раз", !missed.length, missed);
 
     console.log("— отмена");
+    p = await open("/plain");
+    await play(p.sid, PULL);
+    await sleep(120);
+    s = await ring(p.sid);
+    await shot(p.sid, "holding");
+    await play(p.sid, [[8, -2], [8, -4], [8, -6], [8, -9]]);
+    ok("дотянули, держат и повели обратно: отменилось", s?.o > 0.5 && !(await reloaded(p)) && !(await ring(p.sid)), s);
+    await p.close();
     p = await open("/plain");
     await play(p.sid, [...PULL.slice(0, 33), [8, -2], [8, -4], [8, -6]]);
     await sleep(250);
@@ -230,6 +238,28 @@ try {
     }
     ok("обратно в последний миг: отменяется при любой длине до полного круга и сразу после", !full, full);
     await p.close();
+  }
+
+  if (PART === 7) {
+    console.log("— настоящие жесты");
+    const missed = [];
+    for (const [i, e] of HAND.entries()) {
+      p = await open("/plain");
+      await play(p.sid, hold(e));
+      if (!(await reloaded(p))) missed.push([i + 1, await ev(p.sid, "wheels")]);
+      await p.close();
+    }
+    ok("восемь настоящих жестов, пальцы не отпустили: обновилась каждый раз", !missed.length, missed);
+
+    let gone = 0;
+    for (const e of HAND.slice(1)) {
+      p = await open("/short");
+      await play(p.sid, e.slice(-175));
+      await sleep(900);
+      if ((await p.loads()) > 1 || (await ring(p.sid))) gone++;
+      await p.close();
+    }
+    ok("те же броски, но отпустили: ни разу, и круга не осталось", !gone, gone);
   }
 
   if (PART === 2) {
@@ -255,8 +285,8 @@ try {
     ok("после бросков кругов не осталось", !(await ring(p.sid)));
     ok("за всё это круг ни разу не показался", max === 0, max);
     await sleep(1000);
-    await play(p.sid, HAND[2].slice(0, 90));
-    ok("остановились и потянули: обновилась", await reloaded(p));
+    await play(p.sid, hold(HAND[2]));
+    ok("остановились, потянули и держат: обновилась", await reloaded(p));
     await p.close();
 
     p = await open("/plain");
@@ -302,17 +332,17 @@ try {
     await yes("поля пустые, курсор в поле", "/form", { prep: (sid) => ev(sid, "t.focus()") });
 
     console.log("— видео");
-    await no("идёт большое видео без звука", "/video");
+    await yes("идёт большое видео без звука", "/video");
     await yes("видео на паузе", "/video", { prep: (sid) => ev(sid, "v.pause()") });
     await yes("немая заставка по кругу", "/loop");
-    await no("играет звук", "/sound");
-    await no("сайт сообщил, что играет", "/plain", { prep: (sid) => ev(sid, "navigator.mediaSession.playbackState='playing';1") });
+    await yes("играет звук", "/sound");
+    await yes("сайт сообщил, что играет", "/plain", { prep: (sid) => ev(sid, "navigator.mediaSession.playbackState='playing';1") });
     await no("щёлкнули во фрейм", "/frame", { prep: async (sid) => { const [x, y] = await ev(sid, "(()=>{const r=f.getBoundingClientRect();return[r.x+50,r.y+50]})()"); await click(sid, x, y); } });
-    await no("большой чужой плеер, на странице уже щёлкали", "/player", { x: 600, y: 700, prep: (sid) => click(sid, 60, 700) });
+    await yes("большой чужой плеер, на странице уже щёлкали", "/player", { x: 600, y: 700, prep: (sid) => click(sid, 60, 700) });
   }
 
   if (PART === 4) {
-    console.log("— окна, внутренняя прокрутка");
+    console.log("— окна");
     await no("открыто окно dialog", "/dialog");
     await no("окно с aria-modal в стороне от курсора", "/aria");
     await yes("спрятанное окно не мешает", "/ariahidden");
@@ -320,6 +350,10 @@ try {
     await no("просмотр поверх страницы", "/overlay");
     await yes("над закреплённой шапкой", "/header");
     await no("прокрутка страницы заперта", "/locked");
+  }
+
+  if (PART === 8) {
+    console.log("— внутренняя прокрутка");
     await no("внутренний список не в самом верху", "/inner", { prep: (sid) => ev(sid, "i.scrollTop=80") });
     await yes("внутренний список в самом верху", "/inner");
     await no("сайт прокручивает середину, курсор над ней", "/app");
@@ -350,7 +384,7 @@ try {
     console.log("— вид");
     for (const [name, dark, path] of [["light", false, "/plain"], ["dark", true, "/plain"], ["hostile", false, "/hostile"], ["red", false, "/red"], ["green", true, "/green"]]) {
       p = await open(path, { dark });
-      await play(p.sid, PULL.slice(0, 33), { ack: false });
+      await play(p.sid, PART_WAY, { ack: false });
       await sleep(60);
       s = await until(() => ring(p.sid), 200);
       ok("круг виден: " + name, s?.o > 0.3 && s.w === 64, s);
