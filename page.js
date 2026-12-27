@@ -1,26 +1,24 @@
-// Жест на странице. Пока не потянули, здесь только два пассивных слушателя и ничего больше.
+// Жест на странице. Пока не потянули, здесь только три пассивных слушателя и ничего больше.
 (() => {
   if (!/^Mac/.test(navigator.platform) || !/html/.test(document.contentType)) return; // не Mac — молчим
-  const { Pull, REST, GAP, SHOW } = globalThis.PullCore;
-  const GRACE = 250; // круг полон: ещё можно повести обратно и отменить, мс
+  const { Watch, Pull, GAP, SHOW, oklch, hue, paint } = globalThis.PullCore;
+  const GRACE = 450; // круг полон: ещё можно повести обратно и отменить, мс
 
   const stop = new AbortController();
   const typed = new Set(); // WeakRef полей, где человек что-то набирал
-  let last = performance.now() + REST; // время прошлого события; сразу после загрузки докатывается старая прокрутка
+  const watch = new Watch(performance.now() + 300); // сразу после загрузки докатывается инерция прошлой страницы
   let before = null; // прошлое событие: сайт мог забрать его уже после нас
   let g = null; // текущий жест
 
   addEventListener("wheel", onWheel, { passive: true, signal: stop.signal });
+  // прокрутилась страница или список под курсором; где именно, не выясняем
+  addEventListener("scroll", (e) => (e.target === document || e.target.matches?.(":hover")) && watch.moved(performance.now()), { passive: true, capture: true, signal: stop.signal });
   addEventListener("input", onInput, { passive: true, capture: true, signal: stop.signal });
 
   function onWheel(e) {
-    const fresh = e.timeStamp - last >= REST;
-    last = Math.max(last, e.timeStamp);
-    if (!g && !fresh) return; // обычная прокрутка: дальше не идём
-    if (fresh && !g?.full) {
-      drop();
-      if (e.deltaY > 0 || !begin(e)) return;
-    }
+    const touch = watch.touch(e.timeStamp, e.deltaY);
+    if (g && !g.full && e.timeStamp - g.pull.t > GAP) drop(); // прошлое движение давно кончилось
+    if (!g && (!touch || !begin(e))) return; // обычная прокрутка: дальше не идём
     const taken = e.defaultPrevented || before?.defaultPrevented;
     before = e;
     if (taken || !e.isTrusted || e.deltaMode || e.buttons || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || scrollY >= 1 || g.inner.some(moved)) return drop();
@@ -35,6 +33,7 @@
     if (g?.on) show(g); // allow мог сразу всё отменить
   }
 
+  const expire = (mine) => g === mine && drop();
   const moved = (el) => Math.abs(el.scrollTop) >= 1; // у перевёрнутых лент (чатов) отсчёт отрицательный
   function begin(e) {
     if (!e.isTrusted || scrollY >= 1 || document.fullscreenElement || (visualViewport?.scale ?? 1) > 1.01) return false;
@@ -64,7 +63,7 @@
     const part = mine.pull.part;
     mine.ring.set(part);
     clearTimeout(mine.timer);
-    if (part < 1) return void (mine.timer = setTimeout(() => g === mine && drop(), GAP));
+    if (part < 1) return void (mine.timer = setTimeout(expire, GAP, mine));
     mine.full = true;
     mine.ring.full();
     mine.timer = setTimeout(() => {
@@ -72,7 +71,7 @@
       if (before?.defaultPrevented || busy(mine.path)) return drop();
       location.reload();
       // сайт спросил «Покинуть страницу?», и человек остался
-      mine.timer = setTimeout(() => g === mine && drop(), 8000);
+      mine.timer = setTimeout(expire, 8000, mine);
     }, GRACE);
   }
 
@@ -157,10 +156,47 @@
 
   // — круг
 
+  let pen = null;
+  // любой цвет CSS → [r, g, b, прозрачность]
+  function rgba(color) {
+    pen ||= new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true });
+    pen.clearRect(0, 0, 1, 1);
+    pen.fillStyle = "#0000";
+    pen.fillStyle = color;
+    pen.fillRect(0, 0, 1, 1);
+    const [r, g, b, a] = pen.getImageData(0, 0, 1, 1).data;
+    return [r, g, b, a / 255];
+  }
+  // светлый ли фон там, где появится круг
+  function lightBack() {
+    for (const el of document.elementsFromPoint(innerWidth / 2, 60)) {
+      const c = rgba(style(el).backgroundColor);
+      if (c[3] > 0.5) return oklch(c).l > 0.6;
+    }
+    const root = style(document.documentElement).colorScheme;
+    return !(/dark/.test(root) && (!/light/.test(root) || matchMedia("(prefers-color-scheme: dark)").matches));
+  }
+  // цвет, который сайт назвал своим, потом кнопки, логотип, ссылки: по нескольку сверху страницы
+  function siteHue() {
+    const found = [];
+    const add = (color, weight) => {
+      const c = color && color !== "none" ? rgba(color) : [0, 0, 0, 0];
+      if (c[3] > 0.5) found.push([c, weight]);
+    };
+    for (const m of document.querySelectorAll("meta[name=theme-color]")) if (!m.media || matchMedia(m.media).matches) add(m.content, 12);
+    const take = (css, n, look) => [...document.querySelectorAll(css)].slice(0, n).forEach((el) => look(style(el)));
+    take("header,nav,[role=banner]", 4, (s) => add(s.backgroundColor, 6));
+    take("button,[role=button],input[type=submit]", 25, (s) => add(s.backgroundColor, 2));
+    take("#logo svg *,[class*=logo i] svg *,a[href='/'] svg *", 20, (s) => add(s.fill, 8));
+    take("svg [fill],svg path", 25, (s) => add(s.fill, 1));
+    const plain = /^rgb\((?:0, 0, 238|158, 158, 255)\)$/; // цвет ссылки по умолчанию, сайт его не выбирал
+    take("a[href]", 40, (s) => (add(s.backgroundColor, 1.5), plain.test(s.color) || add(s.color, 0.5)));
+    return hue(found);
+  }
+
   function makeRing() {
     const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const dark = matchMedia("(prefers-color-scheme: dark)").matches;
-    const [back, line, main, on] = dark ? ["#2a211d", "#4d3e37", "#f3a27a", "#2a1409"] : ["#fff", "#eadfd9", "#b4532a", "#fff"];
+    const { back, line, main, edge } = paint(siteHue(), lightBack());
     const css = (el, o) => {
       for (const [k, v] of Object.entries(o)) el.style.setProperty(k, v, "important");
       return el;
@@ -172,16 +208,16 @@
     };
     const host = css(document.createElement("div"), { all: "initial", position: "fixed", left: "50%", top: "0", width: "64px", height: "64px", margin: "0 0 0 -32px", display: "block", "z-index": "2147483647", "pointer-events": "none", opacity: "0" });
     host.setAttribute("aria-hidden", "true");
-    const disk = css(document.createElement("div"), { width: "64px", height: "64px", "border-radius": "50%", background: back, "box-shadow": "0 6px 24px rgb(0 0 0/.28),0 0 0 1px rgb(0 0 0/.08)" });
+    const disk = css(document.createElement("div"), { width: "64px", height: "64px", "border-radius": "50%", background: back, "box-shadow": `0 6px 24px rgb(0 0 0/.3),0 0 0 1.5px ${edge}` });
     const pic = svg("svg", { viewBox: "0 0 64 64", width: 64, height: 64, fill: "none", "stroke-linecap": "round", "stroke-linejoin": "round" });
     const track = svg("circle", { cx: 32, cy: 32, r: 26, stroke: line, "stroke-width": 5 });
     const arc = svg("circle", { cx: 32, cy: 32, r: 26, stroke: main, "stroke-width": 5, pathLength: 100, "stroke-dasharray": "0 100", transform: "rotate(-90 32 32)" });
     const arrow = svg("path", { d: "M41.5 32a9.5 9.5 0 1 1-2.8-6.7L41.5 28M41.5 21.5V28H35", stroke: main, "stroke-width": 3.4 });
     css(arrow, { "transform-origin": "32px 32px" });
     if (!calm) {
-      css(host, { transition: "transform .12s linear,opacity .12s linear" });
-      css(arc, { transition: "stroke-dasharray .12s linear" });
-      css(arrow, { transition: "transform .12s linear" });
+      css(host, { transition: "transform .2s ease-out,opacity .15s linear" });
+      css(arc, { transition: "stroke-dasharray .2s ease-out" });
+      css(arrow, { transition: "transform .2s ease-out" });
     }
     pic.append(track, arc, arrow);
     disk.append(pic);
@@ -198,9 +234,7 @@
         if (!calm) css(arrow, { transform: `rotate(${p * 300}deg)` });
       },
       full() {
-        css(disk, { background: main });
         track.setAttribute("stroke", main);
-        arrow.setAttribute("stroke", on);
         if (!calm) arrow.animate([{ transform: "rotate(-60deg)" }, { transform: "rotate(300deg)" }], { duration: 700, iterations: Infinity });
       },
       remove() {

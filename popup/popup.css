@@ -1,4 +1,4 @@
-:root{color-scheme:light dark;--bg:light-dark(#fdfbfa,#231c19);--ink:light-dark(#2a1f1a,#f3eae5);--mut:light-dark(#6b5a51,#bfaca2);--line:light-dark(#eadfd9,#43362f);--main:light-dark(#b4532a,#f3a27a);--knob:light-dark(#fff,#231c19)}
+:root{color-scheme:light dark;--bg:light-dark(#fafcfd,#161c21);--ink:light-dark(#17222b,#e6edf2);--mut:light-dark(#516270,#a3b3bf);--line:light-dark(#d6e0e6,#303b44);--main:light-dark(#0b5c8a,#7fc0e6);--knob:light-dark(#fff,#161c21)}
 *{box-sizing:border-box;min-width:0}
 [hidden]{display:none!important}
 /* ширина жёсткая: окошко Chrome подстраивается под страницу, на Mac без неё оно сжимается */

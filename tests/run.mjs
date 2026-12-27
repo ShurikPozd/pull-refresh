@@ -25,7 +25,7 @@ const OUT = process.env.PULL_OUT;
 if (OUT) mkdirSync(OUT, { recursive: true });
 
 // страница считает свои загрузки и всё, что на ней изменилось
-const page = (body, head = "") => `<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><title>Стенд</title><script>sessionStorage.n=+(sessionStorage.n||0)+1;window.muts=0;addEventListener('load',()=>setTimeout(()=>new MutationObserver(m=>muts+=m.length).observe(document,{subtree:true,childList:true,attributes:true}),100))</script>${head}<style>body{margin:0;font:18px/1.6 system-ui;background:#f4f1ea;color:#222}main{max-width:820px;margin:0 auto;padding:40px}.tall{height:6000px}</style></head><body><main>${body}</main></body></html>`;
+const page = (body, head = "") => `<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><title>Стенд</title><script>sessionStorage.n=+(sessionStorage.n||0)+1;window.muts=0;window.wheels='';addEventListener('wheel',e=>wheels+=Math.round(e.timeStamp)+':'+e.deltaY+' ',{passive:true});addEventListener('load',()=>setTimeout(()=>new MutationObserver(m=>muts+=m.length).observe(document,{subtree:true,childList:true,attributes:true}),100))</script>${head}<style>body{margin:0;font:18px/1.6 system-ui;background:#f4f1ea;color:#222}main{max-width:820px;margin:0 auto;padding:40px}.tall{height:6000px}</style></head><body><main>${body}</main></body></html>`;
 const TALL = `<h1>Заголовок страницы</h1><p>Обычный текст, который можно читать и прокручивать.</p><div class="tall"></div>`;
 const LIST = (n) => Array.from({ length: n }, (_, i) => `<p>Строка ${i}</p>`).join("");
 const VIDEO = (o) => `<canvas id="c" width="64" height="36" hidden></canvas><video id="v" ${o} style="width:100%;height:500px;background:#000;display:block"></video><script>setInterval(()=>c.getContext('2d').fillRect(0,0,Math.random()*60,30),50);c.getContext('2d');v.srcObject=c.captureStream(20);v.play()</script>`;
@@ -52,6 +52,8 @@ const PAGES = {
   "/frame": () => page(`<iframe id="f" src="${F()}/short" style="width:300px;height:150px"></iframe>${TALL}`),
   "/player": () => page(`<iframe allowfullscreen src="${F()}/short" style="width:800px;height:450px"></iframe>${TALL}`),
   "/leave": () => page(`${TALL}<script>addEventListener('beforeunload',e=>e.preventDefault())</script>`),
+  "/red": () => page(`<button style="background:#e4002b;color:#fff;border:0;padding:12px 24px">Купить</button><p><a href="#">Ссылка</a></p>${TALL}`, "<style>body{background:#fff!important}</style>"),
+  "/green": () => page(`<p><a href="#" style="color:#5fd38d">Ссылка</a></p>${TALL}`, "<style>body{background:#14181a!important;color:#eee!important}</style>"),
   "/hostile": () => page(TALL, "<style>div{display:none!important;opacity:0!important;transform:scale(.1)!important}*{filter:invert(1)}</style>"),
 };
 const server = createServer((q, s) => {
@@ -114,7 +116,7 @@ const shot = async (sid, name, clip) => {
 
 const MAC = { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36", platform: "MacIntel" };
 const X = 600, Y = 220;
-async function open(path, { mac = true, wait = 1150, dark = false } = {}) {
+async function open(path, { mac = true, wait = 1300, dark = false } = {}) {
   const { targetId } = await b.send("Target.createTarget", { url: "about:blank", newWindow: true, width: 1200, height: 900 });
   const { sessionId: sid } = await b.send("Target.attachToTarget", { targetId, flatten: true });
   await b.send("Page.enable", {}, sid);
@@ -128,7 +130,7 @@ async function open(path, { mac = true, wait = 1150, dark = false } = {}) {
   return { sid, loads: () => until(() => ev(sid, "+sessionStorage.n").catch(() => 0)), close: () => b.send("Target.closeTarget", { targetId }).catch(() => {}) };
 }
 // события идут по часам записи; время ставим сами, чтобы занятый компьютер не мешал
-async function play(sid, events, { x = X, y = Y, side = 0, modifiers = 0 } = {}) {
+async function play(sid, events, { x = X, y = Y, side = 0, modifiers = 0, ack = true } = {}) {
   const t0 = performance.now();
   const wall = Date.now();
   let at = 0;
@@ -138,11 +140,13 @@ async function play(sid, events, { x = X, y = Y, side = 0, modifiers = 0 } = {})
     while (performance.now() - t0 < at) await (at - (performance.now() - t0) > 17 ? sleep(1) : new Promise(setImmediate));
     sent.push(b.send("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: d * side, deltaY: -d, modifiers, timestamp: (wall + at) / 1000 }, sid).catch(() => {}));
   }
-  await Promise.race([Promise.all(sent), sleep(400)]);
+  if (ack) await Promise.race([Promise.all(sent), sleep(400)]); // круг живёт 0,25 с после последнего события: чтобы его застать, ответов не ждём
 }
 const parse = (s) => s.split(" ").map((e) => e.split(":").map(Number));
 const DRAG = parse(T.slowDragRight); // настоящая медленная протяжка, 1,6 с
-const PULL = DRAG.slice(0, 110);
+const PULL = DRAG.slice(0, 80);
+const HAND = T.pulls.map((x) => parse(x.replace(/@\d+/g, ""))); // как тянет человек: коротко и быстро
+const READ = parse(T.reading.replace(/@\d+/g, ""));
 const ring = (sid) => ev(sid, `(()=>{const h=[...document.documentElement.children].find(e=>e.localName==='div'&&e.getAttribute('aria-hidden'));if(!h)return null;const r=h.getBoundingClientRect(),c=getComputedStyle(h);return{x:r.left+r.width/2,y:Math.round(r.top),w:r.width,o:+c.opacity,top:h.checkVisibility({opacityProperty:true})}})()`);
 const reloaded = async (p, was = 1) => until(async () => (await p.loads()) > was, 750);
 // одна страница, одна протяжка: обновилась ли
@@ -180,8 +184,8 @@ try {
     console.log("— потянули");
     p = await open("/plain");
     ok("до жеста страница не изменилась", (await ev(p.sid, "muts")) === 0);
-    await play(p.sid, PULL.slice(0, 48));
-    s = await ring(p.sid);
+    await play(p.sid, PULL.slice(0, 33), { ack: false });
+    s = await until(() => ring(p.sid), 200);
     await shot(p.sid, "half");
     ok("появился круг, сверху по центру", s && Math.abs(s.x - (await ev(p.sid, "document.documentElement.clientWidth")) / 2) < 1 && s.w === 64 && s.y > -40, s);
     await sleep(600);
@@ -193,24 +197,33 @@ try {
     await p.close();
 
     p = await open("/plain");
-    await play(p.sid, [...DRAG, ...DRAG.slice(20, 120), ...DRAG.slice(20)]);
+    await play(p.sid, DRAG.slice(0, 180));
     await sleep(800);
     ok("тянут дальше после обновления: второго нет", (await p.loads()) === 2, await p.loads());
     await p.close();
     await yes("короткая страница без прокрутки", "/short");
+    const missed = [];
+    for (const [i, e] of HAND.entries()) {
+      p = await open("/plain");
+      await play(p.sid, e.slice(0, 90));
+      if (!(await reloaded(p))) missed.push([i + 1, await ev(p.sid, "wheels")]);
+      await p.close();
+    }
+    ok("восемь настоящих жестов: обновилась каждый раз", !missed.length, missed);
 
     console.log("— отмена");
     p = await open("/plain");
-    await play(p.sid, [...PULL.slice(0, 48), [8, -2], [8, -4], [8, -6]]);
+    await play(p.sid, [...PULL.slice(0, 33), [8, -2], [8, -4], [8, -6]]);
     await sleep(250);
     ok("повели обратно: круга нет", !(await ring(p.sid)));
-    await play(p.sid, PULL.slice(0, 80));
+    await play(p.sid, PULL.slice(0, 60));
     await sleep(500);
     ok("и без остановки заново не считается", (await p.loads()) === 1);
     await sleep(700);
     let full = 0;
-    for (let i = 60; i < PULL.length && !full; i += 3) {
-      await sleep(1100);
+    for (let i = 25; i < 66 && !full; i += 5) {
+      await ev(p.sid, "scrollTo(0,0)");
+      await sleep(1000);
       await play(p.sid, [...PULL.slice(0, i), ...Array.from({ length: 5 }, () => [8, -6])]);
       await sleep(500);
       if ((await p.loads()) > 1) full = i;
@@ -235,18 +248,14 @@ try {
     }
     await sleep(400);
     ok("бросок к верху, пауза, снова: шесть раз с разных мест", (await p.loads()) === 1, await p.loads());
-    for (let i = 0; i < 6; i++) {
-      await sleep(620);
-      await flick(flicks[i]);
-    }
-    await sleep(400);
-    ok("бросок, когда страница уже наверху, после остановки", (await p.loads()) === 1, await p.loads());
+    await ev(p.sid, "scrollTo(0,300)");
     for (let i = 0; i < 12; i++) await flick(flicks[i % 6].slice(0, 24 + (i % 5) * 4));
     await sleep(400);
-    ok("частые броски наверху, инерция обрывается", (await p.loads()) === 1, await p.loads());
+    ok("частые броски к верху и наверху, инерция обрывается", (await p.loads()) === 1, await p.loads());
     ok("после бросков кругов не осталось", !(await ring(p.sid)));
-    await sleep(700);
-    await play(p.sid, PULL);
+    ok("за всё это круг ни разу не показался", max === 0, max);
+    await sleep(1000);
+    await play(p.sid, HAND[2].slice(0, 90));
     ok("остановились и потянули: обновилась", await reloaded(p));
     await p.close();
 
@@ -255,9 +264,12 @@ try {
     await play(p.sid, PULL);
     await sleep(500);
     ok("одним движением доехали до верха и тянут дальше: нет", (await p.loads()) === 1 && (await ev(p.sid, "scrollY")) === 0);
-    await play(p.sid, PULL);
-    await sleep(500);
-    ok("сразу ещё одно движение без остановки: зависит от паузы в 0,5 с", (await p.loads()) <= 2);
+    await p.close();
+
+    p = await open("/plain");
+    await play(p.sid, READ);
+    await sleep(600);
+    ok("25 с настоящего чтения с возвратами наверх: ни одного обновления", (await p.loads()) === 1, await p.loads());
     await p.close();
 
   }
@@ -336,10 +348,11 @@ try {
     await p.close();
 
     console.log("— вид");
-    for (const [name, dark, path] of [["light", false, "/plain"], ["dark", true, "/plain"], ["hostile", false, "/hostile"]]) {
+    for (const [name, dark, path] of [["light", false, "/plain"], ["dark", true, "/plain"], ["hostile", false, "/hostile"], ["red", false, "/red"], ["green", true, "/green"]]) {
       p = await open(path, { dark });
-      await play(p.sid, PULL.slice(0, 48));
-      s = await ring(p.sid);
+      await play(p.sid, PULL.slice(0, 33), { ack: false });
+      await sleep(60);
+      s = await until(() => ring(p.sid), 200);
       ok("круг виден: " + name, s?.o > 0.3 && s.w === 64, s);
       await shot(p.sid, "ring-" + name, { x: 400, y: 0, width: 400, height: 160, scale: 2 });
       await p.close();

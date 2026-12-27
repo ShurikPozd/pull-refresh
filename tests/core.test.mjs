@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import "../core.js";
 import * as T from "./traces.mjs";
-const { Pull, MIN_MS } = globalThis.PullCore;
+const { Watch, Pull, GAP, hue, oklch, paint } = globalThis.PullCore;
 
 const parse = (s) => s.split(" ").map((x) => x.split(":").map(Number));
 // прогон: докуда дошёл круг и чем кончилось
@@ -21,20 +21,6 @@ function run(events, { height = 900, notch = 3, side = 0 } = {}) {
 }
 let seed = 1;
 const rnd = () => ((seed = (seed * 48271) % 2147483647) / 2147483647);
-// занятая страница: события склеиваются по несколько, время немного врёт
-function jank(events, chance) {
-  const out = [];
-  let dt = 0, d = 0;
-  for (const [a, b] of events) {
-    dt += a;
-    d += b;
-    if (rnd() < chance) continue;
-    out.push([Math.max(1, dt + (rnd() - 0.5) * 2), d]);
-    dt = d = 0;
-  }
-  return out;
-}
-const FLICKS = ["doubleSwipeRight", "swipeUp", "swipeUpFast", "swipeDown", "swipeDownFast", "swipeLeft", "swipeLeftFast", "swipeRight", "swipeRightFast"];
 const noise = (k) => 1 + (rnd() - 0.5) * 2 * k;
 // живые пальцы: разгон, ход, торможение, дрожь скорости; step — частота событий
 function hand({ px, ms, step = 8, shake = 0.25 }) {
@@ -50,47 +36,93 @@ function hand({ px, ms, step = 8, shake = 0.25 }) {
   return out;
 }
 
-test("настоящие броски с инерцией не обновляют, при любом окне", () => {
-  for (const name of FLICKS) for (const height of [300, 700, 900, 1400]) {
-    const r = run(parse(T[name]), { height, notch: 0.01 });
-    assert.ok(!r.done && r.max < 0.75, `${name} ${height}: ${JSON.stringify(r)}`);
+// как на странице: Watch ждёт касания, Pull считает. Возвращает времена обновлений
+const parseY = (s) => s.split(" ").map((x) => { const [, a, d, y] = /^(\d+):(-?\d+)(?:@(\d+))?$/.exec(x); return [+a, +d, y && +y]; });
+function browse(events, { height = 861, y = 0, rested = true } = {}) {
+  const w = new Watch(rested ? -1e6 : 0);
+  let t = 0, p = null, last = -1e6;
+  const fired = [];
+  for (const [dt, d, ny] of events) {
+    t += dt;
+    const touch = w.touch(t, -d);
+    if (p && t - last > GAP) p = null;
+    if (!p && touch && y < 1) p = new Pull(height);
+    last = t;
+    if (ny !== undefined && ny !== y) (y = ny), w.moved(t);
+    if (!p) continue;
+    if (y >= 1 || !p.add(t, 0, -d, 3 * d)) p = null;
+    else if (p.part >= 1) fired.push(t), (p = null), w.moved(t + 1500);
+  }
+  return fired;
+}
+// склейка событий, как на занятой странице; место страницы не теряется
+function jankY(events, chance) {
+  const out = [];
+  let dt = 0, d = 0, y;
+  for (const [a, b, c] of events) {
+    dt += a;
+    d += b;
+    y = c ?? y;
+    if (rnd() < chance) continue;
+    out.push([Math.max(1, dt + (rnd() - 0.5) * 2), d, y]);
+    dt = d = 0;
+    y = undefined;
+  }
+  return out;
+}
+const PULLS = T.pulls.map(parseY);
+const READ = parseY(T.reading);
+
+test("восемь настоящих «потяните, чтобы обновить» срабатывают все", () => {
+  for (const height of [500, 861, 1200]) PULLS.forEach((e, i) => assert.ok(browse(e, { height }).length, `${i + 1}, окно ${height}`));
+  let n = 0;
+  for (const e of PULLS) for (let i = 0; i < 100; i++) n += browse(jankY(e, 0.3)).length > 0;
+  console.log(`на занятой странице удалось ${n / 8}%`);
+  assert.ok(n >= 760, n);
+});
+test("настоящее чтение с возвратами наверх: ни разу, 1200 вариантов", () => {
+  for (const height of [500, 861, 1200]) assert.deepEqual(browse(READ, { height }), []);
+  let bad = 0;
+  for (const chance of [0, 0.1, 0.3, 0.5]) for (let i = 0; i < 300; i++) bad += browse(jankY(READ, chance)).length;
+  assert.equal(bad, 0);
+});
+test("доехали до верха, инерция ещё идёт: сама по себе не обновляет", () => {
+  for (const e of PULLS) for (const chance of [0, 0.3, 0.5]) for (let i = 0; i < 60; i++) {
+    const peak = e.findLastIndex(([, d]) => d >= 40); // дальше только инерция
+    const tail = jankY(e.slice(Math.max(0, peak - 30)), chance);
+    const r = browse([[8, 90, 300], [8, 88, 0], ...tail], { y: 900, rested: false });
+    assert.deepEqual(r, []);
   }
 });
-test("броски на занятой странице: события склеены, 5400 вариантов", () => {
-  let top = 0;
-  for (const name of FLICKS) for (const chance of [0.1, 0.3, 0.5]) for (let i = 0; i < 200; i++) {
-    const r = run(jank(parse(T[name]), chance), { notch: 0.01 });
-    top = Math.max(top, r.max);
-    assert.ok(!r.done, `${name} ${chance}: ${JSON.stringify(r)}`);
+test("броски вдогонку наверху, пока не остановились, не обновляют", () => {
+  const flicks = [2, 3, 6].map((i) => PULLS[i].slice(0, 45));
+  for (let k = 0; k < 300; k++) {
+    const chain = [[8, 90, 0]];
+    for (let i = 0; i < 6; i++) chain.push(...flicks[Math.floor(rnd() * 3)].slice(0, 25 + Math.floor(rnd() * 20)), [20 + rnd() * 300, 1]);
+    assert.deepEqual(browse(chain, { y: 100, rested: false }), []);
   }
-  console.log("докуда доходил круг при броске:", top.toFixed(2));
 });
-test("частые броски подряд, инерция обрывается новым касанием", () => {
-  let top = 0;
-  for (const name of FLICKS.slice(1)) for (const chance of [0, 0.3]) for (let i = 0; i < 200; i++) {
-    const e = parse(T[name]);
-    const peak = e.findIndex(([, d]) => d === Math.max(...e.map((x) => x[1])));
-    const chain = [];
-    for (let k = 0; k < 8; k++) chain.push(...e.slice(0, peak + 4 + Math.floor(rnd() * 10)), [20 + rnd() * 60, 1]);
-    const r = run(jank(chain, chance), { notch: 0.01 });
-    top = Math.max(top, r.max);
-    assert.ok(!r.done, `${name}: ${JSON.stringify(r)}`);
-  }
-  console.log("докуда доходил круг при частых бросках:", top.toFixed(2));
+test("постояла наверху и потянули: срабатывает, даже если инерция ещё не стихла", () => {
+  const tail = PULLS[2].slice(12, 130); // чуть больше секунды затухания
+  assert.equal(browse([[8, 90, 0], ...tail, [60, 1], ...PULLS[2].slice(1)], { y: 500, rested: false }).length, 1);
+  assert.equal(browse([[8, 90, 0], [950, 1], ...PULLS[2].slice(1)], { y: 500, rested: false }).length, 1);
 });
-test("одна инерция, с любого места записи, почти ничего не набирает", () => {
-  for (const name of FLICKS) {
-    const e = parse(T[name]);
-    const peak = e.findIndex(([, d]) => d === Math.max(...e.map((x) => x[1])));
-    for (let i = peak + 2; i < e.length; i++) {
-      const r = run(e.slice(i), { notch: 0.01 });
-      assert.ok(r.max < 0.25, `${name} с ${i}: ${JSON.stringify(r)}`);
-    }
-  }
+test("лёгкое движение не обновляет", () => {
+  assert.deepEqual(browse(PULLS[2].slice(0, 5)), []);
+  assert.deepEqual(browse([[0, 1], [8, 3], [8, 6], [8, 12], [8, 18], [8, 22], [8, 20], [8, 17], [8, 15], [8, 13], [8, 11], [8, 9], [8, 8], [8, 6], [8, 5]]), []);
+});
+test("цвет: оттенок сайта, бесцветный сайт синий, круг обратен фону", () => {
+  assert.ok(Math.abs(hue([[[255, 0, 0], 1], [[250, 250, 250], 50]]) - 29) < 3);
+  assert.ok(Math.abs(hue([[[0, 130, 60], 5], [[0, 0, 238], 1]]) - 150) < 10);
+  assert.equal(hue([[[255, 255, 255], 9], [[30, 30, 30], 9]]), 238);
+  assert.equal(hue([]), 238);
+  assert.ok(oklch([255, 255, 255]).l > 0.99 && oklch([0, 0, 0]).l < 0.01);
+  assert.match(paint(29, true).back, /^oklch\(0\.42 /);
+  assert.match(paint(29, false).back, /^oklch\(0\.92 /);
 });
 test("настоящая медленная протяжка засчитывается", () => {
   const r = run(parse(T.slowDragRight));
-  assert.ok(r.done && r.end >= MIN_MS && r.end < 1100, JSON.stringify(r));
+  assert.ok(r.done && r.end < 900, JSON.stringify(r));
   assert.ok(run(parse(T.slowDragRight), { height: 1400 }).done);
 });
 test("живая протяжка за 0,7–2 с почти всегда удаётся", () => {
@@ -106,7 +138,6 @@ test("ровная протяжка без дрожи засчитывается
   const even = (n, d) => [[8, 1], [8, 2], ...Array.from({ length: n }, () => [8, d])];
   assert.ok(run(even(120, 5)).done);
   assert.ok(!run(even(40, 5)).done);
-  assert.ok(!run(even(45, 60)).done, "быстрее положенного круг не заполнить");
 });
 test("повели обратно, остановились, вбок", () => {
   const e = parse(T.slowDragRight).slice(0, 40);
@@ -121,5 +152,6 @@ test("быстрое начало на тачпаде мышью не счита
 });
 test("колесо мыши: запись с Mac и частые щелчки", () => {
   assert.equal(run(parse(T.mac)).max, 0);
+  assert.equal(run(parse(T.mac).map(([a, d]) => [a, Math.round(d)])).done, false);
   for (const step of [8, 20, 50, 100]) for (const d of [4.0002, 12, 40, 100]) assert.equal(run(Array.from({ length: 200 }, () => [step, d * (1 + rnd())])).max, 0);
 });
