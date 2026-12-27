@@ -16,6 +16,8 @@
   const LULL = 250; // похоже на инерцию, но, может, пальцы просто притормозили: столько ждём, мс
   const STOP = 350; // дотянули: за столько пальцы замирают, а инерция ещё идёт, мс
   const SLIDE = 0.6; // …и падает ниже этой доли скорости
+  const SLOW = 2; // медленно ведут, пикселей за мс: тут пальцы часто тормозят плавно,
+  const SLIDE_SLOW = 0.42; // …поэтому ждём падения заметнее
   const SHOW = 0.15; // с какой доли появляется круг
   const SURE_MS = 300; // …и сколько до этого ведут пальцами: бросок короче, для него круга нет
 
@@ -136,7 +138,7 @@
       this.low = Math.min(this.low || v, v);
       this.level = Math.max(this.level, v);
       const ms = t - this.since;
-      if (ms >= STOP && v < this.level * SLIDE) return false; // инерция за это время падает втрое
+      if (ms >= STOP && v < this.level * (this.level < SLOW ? SLIDE_SLOW : SLIDE)) return false; // инерция за это время падает втрое
       // события бывают склеены, и скорость слегка скачет и у инерции: верим только заметному разгону
       if (v > this.low * 1.25 && this.low < this.level * 0.5) this.from = t; // перехватили и тянут снова: держать заново
       if (ms >= STOP || v > this.low * 1.25 || (ms >= FADE_MS && v >= this.level * EVEN)) {

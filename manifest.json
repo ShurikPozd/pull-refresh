@@ -1,10 +1,12 @@
 {
   "manifest_version": 3,
   "name": "Обновить жестом",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Потяните страницу вниз двумя пальцами на тачпаде Mac, и она обновится. Случайная прокрутка и инерция не считаются.",
   "minimum_chrome_version": "120",
-  "permissions": ["storage", "activeTab"],
+  "permissions": ["storage", "alarms", "scripting"],
+  "host_permissions": ["http://*/*", "https://*/*"],
+  "background": { "service_worker": "background.js" },
   "content_scripts": [
     {
       "matches": ["http://*/*", "https://*/*"],

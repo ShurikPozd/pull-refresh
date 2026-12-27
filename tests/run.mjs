@@ -1,5 +1,5 @@
 // Сквозная проверка в настоящем Chrome без окна: node tests/run.mjs. В сеть не ходит.
-// Снимки: PULL_OUT=папка. Одна часть: PULL_PART=1…8.
+// Снимки: PULL_OUT=папка. Одна часть: PULL_PART=1…9.
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -11,7 +11,7 @@ import * as T from "./traces.mjs";
 
 // Части независимы и идут одновременно, у каждой свой Chrome и свой сервер
 if (!process.env.PULL_PART) {
-  const res = await Promise.all([1, 2, 3, 4, 5, 6, 7, 8].map((n) => new Promise((r) => {
+  const res = await Promise.all([1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => new Promise((r) => {
     const c = spawn(process.execPath, [fileURLToPath(import.meta.url)], { env: { ...process.env, PULL_PART: String(n) } });
     let out = "";
     for (const st of [c.stdout, c.stderr]) st.on("data", (d) => (out += d));
@@ -64,16 +64,23 @@ const server = createServer((q, s) => {
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const PORT = server.address().port;
 
-// копия: проверка обновления меняет версию. Подставной щелчок не даёт права на вкладку, поэтому в копии оно есть сразу
+// копия: проверка обновления меняет версию
 const EXT = mkdtempSync(join(tmpdir(), "pull-ext-"));
-for (const f of ["manifest.json", "core.js", "page.js", "popup", "icons"]) cpSync(join(SRC, f), join(EXT, f), { recursive: true });
-const manifest = (o) => writeFileSync(join(EXT, "manifest.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(SRC, "manifest.json"), "utf8")), host_permissions: ["<all_urls>"], ...o }));
+for (const f of ["manifest.json", "background.js", "core.js", "page.js", "popup", "icons"]) cpSync(join(SRC, f), join(EXT, f), { recursive: true });
+const manifest = (o) => writeFileSync(join(EXT, "manifest.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(SRC, "manifest.json"), "utf8")), ...o }));
 manifest({});
 // У событий тачпада на Mac wheelDelta = −3·delta (так его считает Chrome), а CDP всегда ставит ±120, как у мыши.
 // Поэтому в копии берём его из сдвига, остальное в странице настоящее.
 const code = readFileSync(join(EXT, "page.js"), "utf8");
 if (code.split("e.wheelDeltaY").length !== 2) throw new Error("в page.js изменилось чтение wheelDeltaY");
 writeFileSync(join(EXT, "page.js"), code.replace("e.wheelDeltaY", "-3 * e.deltaY"));
+
+// раз в минуту долго, в копии чаще
+{
+  const bg = readFileSync(join(EXT, "background.js"), "utf8");
+  if (!bg.includes("periodInMinutes: 1 ")) throw new Error("в background.js изменился срок проверки");
+  writeFileSync(join(EXT, "background.js"), bg.replace("periodInMinutes: 1 ", "periodInMinutes: 0.05 "));
+}
 
 const b = await launch();
 let failed = 0;
@@ -116,14 +123,14 @@ const shot = async (sid, name, clip) => {
 
 const MAC = { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36", platform: "MacIntel" };
 const X = 600, Y = 220;
-async function open(path, { mac = true, wait = 1300, dark = false } = {}) {
+async function open(path, { mac = true, wait = 1300, dark = false, host = "a.test" } = {}) {
   const { targetId } = await b.send("Target.createTarget", { url: "about:blank", newWindow: true, width: 1200, height: 900 });
   const { sessionId: sid } = await b.send("Target.attachToTarget", { targetId, flatten: true });
   await b.send("Page.enable", {}, sid);
   await b.send("Runtime.enable", {}, sid);
   if (mac) await b.send("Emulation.setUserAgentOverride", MAC, sid);
   await b.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: dark ? "dark" : "light" }] }, sid);
-  await b.send("Page.navigate", { url: `http://a.test:${PORT}${path}` }, sid);
+  await b.send("Page.navigate", { url: `http://${host}:${PORT}${path}` }, sid);
   await until(() => ev(sid, "location.host&&document.readyState==='complete'").catch(() => false));
   await b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: X, y: Y }, sid);
   await sleep(wait);
@@ -179,7 +186,7 @@ const type = (id, text, blur = true) => async (sid) => {
 try {
   const ext = (await b.send("Extensions.loadUnpacked", { path: EXT })).id;
   let p, s, t;
-  if (PART === 6) {
+  if (PART === 9) {
     // без режима разработчика перезапущенное расширение из папки остаётся выключенным
     const cx = await b.send("Target.createTarget", { url: "chrome://extensions" });
     const cs = (await b.send("Target.attachToTarget", { targetId: cx.targetId, flatten: true })).sessionId;
@@ -205,9 +212,9 @@ try {
     await p.close();
 
     p = await open("/plain");
-    await play(p.sid, DRAG.slice(0, 180));
+    await play(p.sid, DRAG.slice(0, 130)); // дольше удержания, потом встали
     await sleep(800);
-    ok("тянут дальше после обновления: второго нет", (await p.loads()) === 2, await p.loads());
+    ok("тянут дольше удержания и встали: обновилась один раз", (await p.loads()) === 2, await p.loads());
     await p.close();
     await yes("короткая страница без прокрутки", "/short");
 
@@ -431,20 +438,73 @@ try {
     await sleep(700);
     await play(p.sid, PULL);
     ok("включили обратно: работает", await reloaded(p));
-
-    console.log("— новая версия");
-    w = await popup(true);
-    manifest({ version: "9.9.9" });
-    await b.send("Page.reload", {}, w.q);
-    await sleep(400);
-    await w.close();
-    await sleep(1200);
-    await play(p.sid, PULL);
-    ok("старая страница после обновления расширения молчит и не ломается", (await p.loads()) === 2, await p.loads());
-    await b.send("Page.reload", {}, p.sid);
-    await sleep(1300);
-    ok("новая версия подхватилась, когда окошко закрыли", (await ev(p.sid, "chrome.runtime.getManifest().version", worlds.get(p.sid)).catch((e) => e.message)) === "9.9.9", worlds.get(p.sid));
     await p.close();
+  }
+  if (PART === 9) {
+    console.log("— новая версия");
+    const world = (q, code) => ev(q.sid, code, worlds.get(q.sid)).catch((e) => e.message);
+    const version = (q) => world(q, "chrome.runtime.getManifest().version");
+    const worker = async () => {
+      const w = await until(async () => (await b.send("Target.getTargets")).targetInfos.find((x) => x.type === "service_worker" && x.url.includes(ext)));
+      return (await b.send("Target.attachToTarget", { targetId: w.targetId, flatten: true })).sessionId;
+    };
+    const rings = (q) => ev(q.sid, "[...document.documentElement.children].filter(e=>e.localName==='div'&&e.getAttribute('aria-hidden')).length");
+    const plain = await open("/plain");
+    const text = await open("/form");
+    await type("t", "привет")(text.sid);
+    const empty = await open("/form");
+    const off = await open("/plain", { host: "b.test" });
+    await world(plain, "chrome.storage.local.set({off:['b.test']})");
+
+    // права: предупреждение то же, что было без фона
+    const x = await b.send("Target.createTarget", { url: `chrome-extension://${ext}/popup/popup.html`, background: true });
+    const xs = (await b.send("Target.attachToTarget", { targetId: x.targetId, flatten: true })).sessionId;
+    await until(() => ev(xs, "!!chrome.management?.getPermissionWarningsByManifest||document.readyState==='complete'"));
+    const old = JSON.stringify({ ...JSON.parse(readFileSync(join(SRC, "manifest.json"), "utf8")), background: undefined, host_permissions: undefined, permissions: ["storage", "activeTab"] });
+    t = await ev(xs, `Promise.all([${JSON.stringify(old)},JSON.stringify(chrome.runtime.getManifest())].map(m=>chrome.management.getPermissionWarningsByManifest(m)))`).catch((e) => e.message);
+    ok("новых предупреждений о правах нет", Array.isArray(t) && t[0].length && t[0].join() === t[1].join(), t);
+    await b.send("Target.closeTarget", { targetId: x.targetId });
+
+    // версия вышла, пока держат: жест доводится до конца, обновление ждёт
+    const mid = await open("/plain");
+    let w = await worker();
+    manifest({ version: "9.9.1" });
+    await play(mid.sid, PULL, { ack: false });
+    t = await ev(w, "busy()");
+    await ev(w, "fresh()");
+    ok("во время жеста расширение не перезагружается", t === true && (await version(mid)) !== "9.9.1", t);
+    ok("и жест доводится до конца", await reloaded(mid));
+    const got = await until(async () => (await version(plain)) === "9.9.1", 90000);
+    ok("новая версия включилась сама, открытая вкладка получила её без обновления", got, await version(plain));
+    ok("страницу при этом не трогали", (await plain.loads()) === 1 && (await ev(plain.sid, "muts")) === 0, [await plain.loads(), await ev(plain.sid, "muts")]);
+    ok("список выключенных сайтов цел", (await world(plain, "chrome.storage.local.get('off').then(x=>x.off.join())")) === "b.test");
+    await sleep(1500);
+    await b.send("Page.bringToFront", {}, plain.sid);
+    await play(plain.sid, PART_WAY, { ack: false });
+    t = await until(() => rings(plain), 200);
+    ok("круг один", t === 1, t);
+    await sleep(1300);
+    await play(plain.sid, PULL);
+    ok("жест работает новой версией", await reloaded(plain));
+    await sleep(1200);
+    ok("и обновляет один раз", (await plain.loads()) === 2, await plain.loads());
+    for (const [name, q, want] of [["набранное до обновления цело", text, false], ["пустая форма не мешает", empty, true], ["выключенный сайт остался выключен", off, false]]) {
+      await b.send("Page.bringToFront", {}, q.sid);
+      if (q === empty) await ev(q.sid, "a.value='',1"); // в этом поле текст был от сайта
+      await play(q.sid, PULL);
+      ok(name, !!(await reloaded(q)) === want);
+    }
+    // ещё раз: старых скриптов уже двое
+    const twice = await open("/plain");
+    for (const v of ["9.9.2", "9.9.3"]) {
+      manifest({ version: v });
+      await until(async () => (await version(twice)) === v, 90000);
+    }
+    await sleep(1500);
+    await play(twice.sid, PART_WAY, { ack: false });
+    t = await until(() => rings(twice), 200);
+    ok("после двух обновлений подряд круг один", (await version(twice)) === "9.9.3" && t === 1, [await version(twice), t]);
+    for (const q of [plain, text, empty, off, mid, twice]) await q.close();
   }
   ok("ошибок нет", errors.length === 0, errors);
 } catch (e) {

@@ -1,6 +1,9 @@
 // Жест на странице. Пока не потянули, здесь только три пассивных слушателя и ничего больше.
 (() => {
   if (!/^Mac/.test(navigator.platform) || !/html/.test(document.contentType)) return; // не Mac — молчим
+  if (globalThis.pullOn) return; // эта же версия здесь уже работает
+  globalThis.pullOn = true;
+  const late = document.readyState !== "loading"; // фон запустил нас в давно открытой вкладке
   const { Watch, Pull, HOLD, GAP, REST, oklch, hue, paint } = globalThis.PullCore;
   const SHAKE = 4; // пальцы дрожат, и страница сдвигается на пиксель-другой
 
@@ -14,6 +17,9 @@
   // прокрутилась страница или список под курсором; где именно, не выясняем
   addEventListener("scroll", (e) => (e.target === document || e.target.matches?.(":hover")) && watch.moved(performance.now()), { passive: true, capture: true, signal: stop.signal });
   addEventListener("input", onInput, { passive: true, capture: true, signal: stop.signal });
+
+  // фон спрашивает перед обновлением расширения, не идёт ли жест
+  chrome.runtime.onMessage.addListener((m, from, reply) => void (m === "busy" && reply(!!g)));
 
   function onWheel(e) {
     const touch = watch.touch(e.timeStamp, e.deltaY);
@@ -64,6 +70,7 @@
   }
 
   function begin(e) {
+    if (!chrome.runtime?.id) return stop.abort(); // расширение обновилось, на странице уже новый скрипт
     if (!e.isTrusted || scrollY >= 1 || document.fullscreenElement || (visualViewport?.scale ?? 1) > 1.01) return false;
     const path = e.composedPath().filter((n) => n instanceof Element);
     const inner = path.filter((n) => n !== document.body && n !== document.documentElement && n.scrollHeight > n.clientHeight + 1);
@@ -113,7 +120,22 @@
     return el;
   }
   const isSearch = (el) => el.type === "search" || (el.localName === "input" && /search|query|^[qs]$/i.test(el.name)) || !!el.closest("search,[role=search]");
+  // Что набрали до нас, мы не видели: в давно открытой вкладке бережём любое непустое поле
+  function leftover(root = document) {
+    for (const el of root.querySelectorAll("*")) {
+      const inside = el.shadowRoot;
+      if (inside && leftover(inside)) return true;
+      const tag = el.localName;
+      const text = tag === "textarea" || (el.isContentEditable && !el.parentElement?.isContentEditable);
+      if ((!text && tag !== "input" && tag !== "select") || el.disabled || el.readOnly || isSearch(el)) continue;
+      if (tag === "select" ? [...el.options].some((o, i) => o.selected !== o.defaultSelected && i) : /^(checkbox|radio)$/.test(el.type) ? el.checked !== el.defaultChecked : !/^(hidden|submit|button|reset|image|range|color)$/.test(el.type) && (el.value ?? el.textContent).trim()) {
+        if (el.type === "file" || el.checkVisibility()) return true;
+      }
+    }
+    return false;
+  }
   function filled() {
+    if (late && leftover()) return true;
     const focus = active();
     for (const r of typed) {
       const el = r.deref();

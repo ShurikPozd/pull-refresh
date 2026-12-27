@@ -2,7 +2,8 @@ const $ = (id) => document.getElementById(id);
 const read = async () => (await chrome.storage.local.get("off")).off || [];
 let host = "";
 
-// Расширение из папки: новую версию на диске берём, когда окошко закрывают. Постоянной проверки в фоне нет.
+// Расширение из папки: новую версию берёт фон, раз в минуту. Здесь то же, когда закрывают окошко: версии до 0.3.1
+// без фона, а это окошко они читают с диска уже новое, и другого пути обновиться у них нет.
 let stale = false;
 async function check() {
   const mine = chrome.runtime.getManifest();
