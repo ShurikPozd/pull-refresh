@@ -1,15 +1,16 @@
 // Логика жеста без страницы: когда он начался, сколько протянули пальцами и пальцы ли это вообще.
 // В событиях wheel нет ни касания, ни отрыва. Но инерция только затухает, а живые пальцы
 // то ускоряются, то замедляются, и новое касание всегда начинается с почти нулевой скорости.
-// Обновление — «потянул и подержал»: пальцы остановились, и событий нет. После броска их нет только
-// у того, кто удержал: у отпустившего ещё долго идёт инерция. Поэтому бросок не обновляет никогда.
+// Обновление — «дотянул, остановился, отпустил». Когда убрали пальцы, говорит page.js, здесь решается, стояли ли они:
+// у бросившего до самого конца идёт инерция, у остановившегося перед отпусканием тихо.
 (() => {
-  const PULL = 1 / 3; // сколько тянуть: доля высоты окна
-  const PULL_MIN = 220; // …но не меньше, пикселей
+  const PULL = 1 / 4; // сколько тянуть: доля высоты окна
+  const PULL_MIN = 180; // …но не меньше, пикселей
   const STILL = 900; // сколько страница должна простоять наверху до жеста, мс: лишние броски вдогонку бывают до 640
-  const HOLD = 700; // сколько держать, когда дотянули, мс
+  const SURE = 350; // сколько полный круг должен провисеть, чтобы отпускание считалось: 100 из них Chrome сам ждёт инерцию, мс
   const GAP = 250; // не дотянули и замерли: жест кончился, мс
   const REST = 80; // столько без событий — пальцы стоят, мс
+  const REST_SLID = 160; // …а если до этого было похоже на инерцию, ждём дольше: в её хвосте паузы до 70
   const FADE_MS = 150; // столько без признаков пальцев терпим, мс
   const FADE = 0.88; // …если скорость за это время упала ниже этой доли
   const EVEN = 0.95; // …а выше этой — тянут ровно
@@ -62,6 +63,8 @@
       this.level = 0;
       this.since = 0;
       this.touch = false;
+      this.down = false; // страница точно узнает, когда пальцы уберут: тишина — это не конец
+      this.slid = false; // похоже на инерцию; если вдруг стихнет, а пальцы не убраны, значит, просто плавно тормозили
     }
     get part() {
       return Math.min(1, this.sure / this.need);
@@ -70,13 +73,16 @@
     add(t, dx, dy, wheelDelta) {
       const gap = this.n ? t - this.t : 8;
       const full = this.part >= 1;
-      if (gap > GAP && !full) return false;
+      if (gap > GAP && !full) {
+        if (!this.down) return false;
+        this.since = t; // пальцы лежали и повели дальше
+      }
       const dt = Math.max(gap, 4);
       if (!this.n++) this.since = this.start = t;
       this.t = t;
       this.x += Math.abs(dx);
       this.back = Math.max(0, this.back + dy); // дрожь пальцев туда-сюда не в счёт
-      if (this.back > 4) return false; // повели обратно
+      if (this.back > (full ? 10 : 4)) return false; // повели обратно; держат иногда долго, пальцы немного сползают
       const d = Math.max(0, -dy);
       if (d && !this.touch) {
         if (mouse(d, Math.abs(wheelDelta))) return false;
@@ -87,6 +93,8 @@
       if (!full && this.rare > 2 && this.rare > this.n / 2) return false; // щелчки колеса редкие, тачпад шлёт события каждые 8–17 мс
       if (this.x > 15 && this.x > this.y * 0.6) return false; // вбок: назад или вперёд
 
+      if (this.slid) return true;
+      if (this.after !== undefined && this.y - this.after > 4) return this.slide(); // стихло и ползёт дальше: всё-таки инерция
       const v = d / dt;
       this.wait += d;
       this.near.push([dt, d]);
@@ -103,7 +111,7 @@
       if (full) {
         this.d = d;
         this.v = v;
-        return this.holding(t, dt, d);
+        return this.holding(t, dt, d) || this.slide();
       }
       // скорость выросла: пальцы. Сравниваем и сдвиг, и скорость: события бывают склеены по два
       if (this.n > 1 && d > this.d && v > this.v * 1.12) this.count(t, smooth);
@@ -112,7 +120,7 @@
         if (t - this.since >= FADE_MS) {
           if (smooth < this.level * FADE) this.wait = 0; // пройденное с последнего ускорения сделала инерция
           else if (smooth >= this.level * EVEN && smooth > 0.4) this.count(t, smooth); // между ними ещё не ясно, ждём; медленнее 3 пикселей за событие ровным бывает и хвост инерции
-          if (t - this.since >= FADE_MS + LULL) return false;
+          if (t - this.since >= FADE_MS + LULL) return this.slide();
         }
       }
       this.d = d;
@@ -140,7 +148,7 @@
       const ms = t - this.since;
       if (ms >= STOP && v < this.level * (this.level < SLOW ? SLIDE_SLOW : SLIDE)) return false; // инерция за это время падает втрое
       // события бывают склеены, и скорость слегка скачет и у инерции: верим только заметному разгону
-      if (v > this.low * 1.25 && this.low < this.level * 0.5) this.from = t; // перехватили и тянут снова: держать заново
+      if (v > this.low * 1.25 && this.low < this.level * 0.5) this.from = t; // перехватили и тянут снова: ждать заново
       if (ms >= STOP || v > this.low * 1.25 || (ms >= FADE_MS && v >= this.level * EVEN)) {
         this.since = t;
         this.level = this.low = v;
@@ -160,20 +168,41 @@
       }
       return 0;
     }
-    // пора ли показывать круг: ведут дольше броска или дотянули и держат
+    // пора ли показывать круг: ведут дольше броска или остановились
     seen(now) {
-      return this.part >= SHOW && (this.since - this.start >= SURE_MS || (this.part >= 1 && now - this.t >= REST));
+      return !this.slid && this.part >= SHOW && (this.since - this.start >= SURE_MS || now - this.t >= REST);
     }
-    // пальцы стоят: обновлять можно только тогда
-    resting(now) {
-      return this.still || now - this.t >= REST;
+    slide() {
+      this.after = undefined;
+      return (this.slid = this.down);
+    }
+    // сколько тишины нужно, чтобы сказать: пальцы стоят
+    get lull() {
+      return this.slid ? REST_SLID : REST;
+    }
+    // Пальцы стоят, но не убраны: инерции нет, значит, весь путь прошли ими
+    rest() {
+      if (this.slid) this.after = this.y;
+      this.sure = Math.max(this.sure, this.y);
+      this.wait = this.level = this.d = this.v = 0;
+      this.near = [];
+      if (this.part >= 1) {
+        this.still = true;
+        this.held ||= [];
+        if (this.slid || !this.from) this.from = this.t;
+      }
+      this.slid = false;
+    }
+    // пальцы убрали; обновлять, если дотянули, постояли и убрали уже стоящие. После броска конец приходит сразу за последним событием
+    released(now) {
+      return !this.slid && this.part >= 1 && now - this.t >= REST && now - this.from >= SURE;
     }
     count(t, level) {
       this.sure += this.wait;
       this.wait = 0;
       this.since = t;
       this.level = level;
-      if (this.part >= 1) this.from ??= t; // дотянули: удержание считаем отсюда
+      if (this.part >= 1) this.from ??= t; // дотянули: отсюда считаем, сколько провисел полный круг
     }
   }
 
@@ -215,5 +244,5 @@
       : { back: at(0.92, 0.025), line: at(0.79, 0.045), main: at(0.46, 0.13), edge: "rgb(0 0 0/.35)" };
   };
 
-  globalThis.PullCore = { Watch, Pull, STILL, HOLD, GAP, REST, SHOW, oklch, hue, paint };
+  globalThis.PullCore = { Watch, Pull, STILL, SURE, GAP, REST, SHOW, oklch, hue, paint };
 })();

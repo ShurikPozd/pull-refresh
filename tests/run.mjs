@@ -1,5 +1,5 @@
 // Сквозная проверка в настоящем Chrome без окна: node tests/run.mjs. В сеть не ходит.
-// Снимки: PULL_OUT=папка. Одна часть: PULL_PART=1…9.
+// Снимки: PULL_OUT=папка. Одна часть: PULL_PART=1…10.
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -11,7 +11,7 @@ import * as T from "./traces.mjs";
 
 // Части независимы и идут одновременно, у каждой свой Chrome и свой сервер
 if (!process.env.PULL_PART) {
-  const res = await Promise.all([1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => new Promise((r) => {
+  const res = await Promise.all([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => new Promise((r) => {
     const c = spawn(process.execPath, [fileURLToPath(import.meta.url)], { env: { ...process.env, PULL_PART: String(n) } });
     let out = "";
     for (const st of [c.stdout, c.stderr]) st.on("data", (d) => (out += d));
@@ -73,7 +73,16 @@ manifest({});
 // Поэтому в копии берём его из сдвига, остальное в странице настоящее.
 const code = readFileSync(join(EXT, "page.js"), "utf8");
 if (code.split("e.wheelDeltaY").length !== 2) throw new Error("в page.js изменилось чтение wheelDeltaY");
-writeFileSync(join(EXT, "page.js"), code.replace("e.wheelDeltaY", "-3 * e.deltaY"));
+// Пальцев на тачпаде у CDP тоже нет: каждое событие — отдельный жест. Когда их убрали, говорит play. Настоящий scrollend — в части 10.
+const END = 'area.addEventListener("scrollend"';
+if (code.split(END).length !== 2) throw new Error("в page.js изменилось ожидание scrollend");
+writeFileSync(join(EXT, "page.js"), code.replace("e.wheelDeltaY", "-3 * e.deltaY").replace(END, PART === 10 ? END : 'addEventListener("pull-end"'));
+if (PART === 10) {
+  // у жеста из CDP нет ни остановки, ни 100 мс ожидания в конце
+  const core = readFileSync(join(EXT, "core.js"), "utf8");
+  if (!/const SURE = 350;/.test(core) || !/const REST = 80;/.test(core)) throw new Error("в core.js изменились сроки");
+  if (process.env.PULL_REAL !== "keep") writeFileSync(join(EXT, "core.js"), core.replace("const SURE = 350;", "const SURE = 0;").replace("const REST = 80;", "const REST = 5;"));
+}
 
 // раз в минуту долго, в копии чаще
 {
@@ -137,7 +146,7 @@ async function open(path, { mac = true, wait = 1300, dark = false, host = "a.tes
   return { sid, loads: () => until(() => ev(sid, "+sessionStorage.n").catch(() => 0)), close: () => b.send("Target.closeTarget", { targetId }).catch(() => {}) };
 }
 // события идут по часам записи; время ставим сами, чтобы занятый компьютер не мешал
-async function play(sid, events, { x = X, y = Y, side = 0, modifiers = 0, ack = true } = {}) {
+async function play(sid, events, { x = X, y = Y, side = 0, modifiers = 0, ack = true, lift = 400 } = {}) { // lift — через сколько после последнего события убрать пальцы; 0 — не убирать
   const t0 = performance.now();
   const wall = Date.now();
   let at = 0;
@@ -147,13 +156,20 @@ async function play(sid, events, { x = X, y = Y, side = 0, modifiers = 0, ack = 
     while (performance.now() - t0 < at) await (at - (performance.now() - t0) > 17 ? sleep(1) : new Promise(setImmediate));
     sent.push(b.send("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: d * side, deltaY: -d, modifiers, timestamp: (wall + at) / 1000 }, sid).catch(() => {}));
   }
-  if (ack) await Promise.race([Promise.all(sent), sleep(400)]); // круг живёт 0,25 с после последнего события: чтобы его застать, ответов не ждём
+  const done = Promise.all(sent);
+  if (lift) {
+    await sleep(Math.max(1, at + lift - (performance.now() - t0)));
+    await up(sid);
+  }
+  if (ack) await Promise.race([done, sleep(400)]); // круг живёт 0,25 с после последнего события: чтобы его застать, ответов не ждём
 }
+const up = (sid) => ev(sid, "dispatchEvent(new Event('pull-end')),1").catch(() => {});
 const parse = (s) => s.split(" ").map((e) => e.split(":").map(Number));
 const DRAG = parse(T.slowDragRight); // настоящая медленная протяжка, 1,6 с
 const PULL = DRAG.slice(0, 80); // тянут медленно и останавливаются
 const PART_WAY = [[0, 1], [8, 2], ...Array.from({ length: 46 }, () => [8, 4])]; // ведут, но до конца не довели
-const HELD = 1100; // столько после остановки обновления ещё может не быть, мс
+const HELD = 900; // столько после отпускания ждём обновления, мс
+const areas = (sid) => ev(sid, "[...document.documentElement.children].filter(e=>e.localName==='div'&&e.style.width==='8px').length");
 const HAND = T.pulls.map((x) => parse(x.replace(/@\d+/g, ""))); // как тянет человек: коротко и быстро
 // то же, но пальцы не отпустили: ведут до самого быстрого места, тормозят и лежат
 const hold = (e) => {
@@ -162,7 +178,7 @@ const hold = (e) => {
   return [...e.slice(0, n + 1), [8, Math.round(v * 0.7)], [8, Math.round(v * 0.4)], [8, Math.round(v * 0.15)], [8, 1], [180, 1], [160, -1], [200, 1]];
 };
 const READ = parse(T.reading.replace(/@\d+/g, ""));
-const ring = (sid) => ev(sid, `(()=>{const h=[...document.documentElement.children].find(e=>e.localName==='div'&&e.getAttribute('aria-hidden'));if(!h)return null;const r=h.getBoundingClientRect(),c=getComputedStyle(h);return{x:r.left+r.width/2,y:Math.round(r.top),w:r.width,o:+c.opacity,top:h.checkVisibility({opacityProperty:true})}})()`);
+const ring = (sid) => ev(sid, `(()=>{const h=[...document.documentElement.children].find(e=>e.localName==='div'&&e.getAttribute('aria-hidden')&&e.style.width==='64px');if(!h)return null;const r=h.getBoundingClientRect(),c=getComputedStyle(h);return{x:r.left+r.width/2,y:Math.round(r.top),w:r.width,o:+c.opacity,top:h.checkVisibility({opacityProperty:true})}})()`);
 const reloaded = async (p, was = 1) => until(async () => (await p.loads()) > was, HELD);
 // одна страница, одна протяжка: обновилась ли
 async function pull(path, { prep, ...o } = {}) {
@@ -199,11 +215,16 @@ try {
     console.log("— потянули");
     p = await open("/plain");
     ok("до жеста страница не изменилась", (await ev(p.sid, "muts")) === 0);
-    await play(p.sid, PART_WAY, { ack: false });
+    await play(p.sid, PART_WAY, { ack: false, lift: 0 });
     s = await until(() => ring(p.sid), 200);
     await shot(p.sid, "half");
     ok("появился круг, сверху по центру", s && Math.abs(s.x - (await ev(p.sid, "document.documentElement.clientWidth")) / 2) < 1 && s.w === 64 && s.y > -40, s);
     await sleep(600);
+    s = await ring(p.sid);
+    await up(p.sid);
+    await sleep(350);
+    ok("не дотянули и отпустили: круг ждал и уехал, страница та же", s?.o > 0.3 && !(await ring(p.sid)) && (await p.loads()) === 1, s);
+    await sleep(700);
     ok("не дотянули: круга нет, страница та же", !(await ring(p.sid)) && (await p.loads()) === 1, await ring(p.sid));
     await play(p.sid, PULL);
     ok("дотянули: обновилась", await reloaded(p));
@@ -212,34 +233,58 @@ try {
     await p.close();
 
     p = await open("/plain");
-    await play(p.sid, DRAG.slice(0, 130)); // дольше удержания, потом встали
-    await sleep(800);
-    ok("тянут дольше удержания и встали: обновилась один раз", (await p.loads()) === 2, await p.loads());
+    await play(p.sid, PULL, { lift: 0 });
+    await sleep(3000);
+    s = await ring(p.sid);
+    await shot(p.sid, "holding");
+    ok("держат 3 секунды: круг полный, само не обновляет", (await p.loads()) === 1 && s?.o === 1, s);
+    await up(p.sid);
+    ok("отпустили: обновилась", await reloaded(p));
+    await sleep(700);
+    ok("один раз", (await p.loads()) === 2);
+    await p.close();
+    p = await open("/plain");
+    await play(p.sid, DRAG.slice(0, 40), { lift: 0 });
+    await sleep(1500);
+    s = [(await ring(p.sid))?.o > 0.3, await p.loads()];
+    await play(p.sid, DRAG.slice(40, 90));
+    ok("остановились на полпути, круг ждёт, потянули дальше: обновилась", s.join() === "true,1" && (await reloaded(p)), s);
     await p.close();
     await yes("короткая страница без прокрутки", "/short");
 
     console.log("— отмена");
     p = await open("/plain");
-    await play(p.sid, PULL);
-    await sleep(120);
+    const total = (e) => e.reduce((n, [, d]) => n + d, 0);
+    await play(p.sid, PULL, { lift: 0 });
+    await sleep(1000);
     s = await ring(p.sid);
-    await shot(p.sid, "holding");
-    await play(p.sid, [[8, -2], [8, -4], [8, -6], [8, -9]]);
-    ok("дотянули, держат и повели обратно: отменилось", s?.o > 0.5 && !(await reloaded(p)) && !(await ring(p.sid)), s);
+    await play(p.sid, Array.from({ length: 5 }, () => [8, -4]), { lift: 0 });
+    await sleep(400);
+    ok("дотянули, держали и повели наверх: круг уехал ещё до отпускания", s?.o === 1 && !(await ring(p.sid)), s);
+    const more = Array.from({ length: 60 }, () => [8, -12]);
+    await play(p.sid, more, { lift: 0 });
+    await sleep(200);
+    t = [await ev(p.sid, "scrollY"), 740 - total(PULL)];
+    ok("ведут дальше: страница прокручивается за пальцами", Math.abs(t[0] - t[1]) <= 2, t);
+    await up(p.sid);
+    ok("отпустили: не обновилась, области не осталось", !(await reloaded(p)) && !(await areas(p.sid)));
+    await ev(p.sid, "scrollTo(0,0)");
+    await sleep(1100);
+    await play(p.sid, PULL);
+    ok("потянули снова: обновилась", await reloaded(p));
     await p.close();
     p = await open("/plain");
-    await play(p.sid, [...PULL.slice(0, 33), [8, -2], [8, -4], [8, -6]]);
+    await play(p.sid, [...PULL.slice(0, 33), [8, -2], [8, -4], [8, -6]], { lift: 0 });
     await sleep(250);
     ok("повели обратно: круга нет", !(await ring(p.sid)));
-    await play(p.sid, PULL.slice(0, 60));
-    await sleep(500);
-    ok("и без остановки заново не считается", (await p.loads()) === 1);
+    await play(p.sid, PULL);
+    ok("не отпустив, потянули снова: не считается", !(await reloaded(p)) && !(await areas(p.sid)), await p.loads());
     await sleep(700);
     let full = 0;
     for (let i = 25; i < 66 && !full; i += 5) {
       await ev(p.sid, "scrollTo(0,0)");
       await sleep(1000);
-      await play(p.sid, [...PULL.slice(0, i), ...Array.from({ length: 5 }, () => [8, -6])]);
+      await play(p.sid, [...PULL.slice(0, i), ...Array.from({ length: 5 }, () => [8, -6])], { lift: 100 });
       await sleep(500);
       if ((await p.loads()) > 1) full = i;
     }
@@ -261,12 +306,25 @@ try {
     let gone = 0;
     for (const e of HAND.slice(1)) {
       p = await open("/short");
-      await play(p.sid, e.slice(-175));
+      await play(p.sid, e.slice(-175), { lift: 20 });
       await sleep(900);
       if ((await p.loads()) > 1 || (await ring(p.sid))) gone++;
       await p.close();
     }
     ok("те же броски, но отпустили: ни разу, и круга не осталось", !gone, gone);
+    const rec = (x) => [parse(x.replace(/ E\d+$/, "")), +/E(\d+)$/.exec(x)[1]];
+    for (const [name, list, want] of [["держали и отпустили", T.kept, 2], ["увели обратно", T.undone, 1], ["бросили", T.thrown, 1]]) {
+      t = [];
+      for (const x of list) {
+        const [e, lift] = rec(x);
+        p = await open("/plain");
+        await play(p.sid, e, { lift });
+        await sleep(700);
+        t.push(await p.loads(), await areas(p.sid));
+        await p.close();
+      }
+      ok("запись с Mac, " + name, t.join() === [want, 0, want, 0, want, 0].join(), t);
+    }
   }
 
   if (PART === 2) {
@@ -274,7 +332,7 @@ try {
     p = await open("/plain");
     const flicks = ["swipeUp", "swipeUpFast", "swipeDown", "swipeDownFast", "swipeLeft", "swipeRightFast"].map((n) => parse(T[n]));
     let max = 0;
-    const flick = async (e) => { await play(p.sid, e); if (await ring(p.sid)) max++; };
+    const flick = async (e) => { await play(p.sid, e, { lift: 20 }); if (await ring(p.sid)) max++; };
     await ev(p.sid, "scrollTo(0,5000)");
     for (let i = 0; i < 12; i++) await flick([[60 + i * 15, 1], ...flicks[i % 6].slice(1, 40)]);
     ok("12 быстрых бросков подряд, пока не упёрлись в верх", (await ev(p.sid, "scrollY")) === 0 && (await p.loads()) === 1, [await ev(p.sid, "scrollY"), await p.loads()]);
@@ -304,7 +362,7 @@ try {
     await p.close();
 
     p = await open("/plain");
-    await play(p.sid, READ);
+    await play(p.sid, READ, { lift: 100 });
     await sleep(600);
     ok("25 с настоящего чтения с возвратами наверх: ни одного обновления", (await p.loads()) === 1, await p.loads());
     await p.close();
@@ -365,7 +423,10 @@ try {
     await yes("внутренний список в самом верху", "/inner");
     await no("сайт прокручивает середину, курсор над ней", "/app");
     await no("то же, курсор над шапкой", "/app", { y: 30 });
-    await no("чат снизу вверх", "/chat");
+    p = await open("/chat");
+    await play(p.sid, PULL);
+    ok("чат снизу вверх: прокручивается и не обновляется", (await ev(p.sid, "i.scrollTop")) < -100 && !(await reloaded(p)) && !(await ring(p.sid)), await ev(p.sid, "i.scrollTop"));
+    await p.close();
     await no("карта сама берёт колесо", "/map");
     await no("сайт берёт колесо позже нас", "/late");
     p = await open("/plain");
@@ -391,7 +452,7 @@ try {
     console.log("— вид");
     for (const [name, dark, path] of [["light", false, "/plain"], ["dark", true, "/plain"], ["hostile", false, "/hostile"], ["red", false, "/red"], ["green", true, "/green"]]) {
       p = await open(path, { dark });
-      await play(p.sid, PART_WAY, { ack: false });
+      await play(p.sid, PART_WAY, { ack: false, lift: 0 });
       await sleep(60);
       s = await until(() => ring(p.sid), 200);
       ok("круг виден: " + name, s?.o > 0.3 && s.w === 64, s);
@@ -448,7 +509,7 @@ try {
       const w = await until(async () => (await b.send("Target.getTargets")).targetInfos.find((x) => x.type === "service_worker" && x.url.includes(ext)));
       return (await b.send("Target.attachToTarget", { targetId: w.targetId, flatten: true })).sessionId;
     };
-    const rings = (q) => ev(q.sid, "[...document.documentElement.children].filter(e=>e.localName==='div'&&e.getAttribute('aria-hidden')).length");
+    const rings = (q) => ev(q.sid, "[...document.documentElement.children].filter(e=>e.localName==='div'&&e.getAttribute('aria-hidden')&&e.style.width==='64px').length");
     const plain = await open("/plain");
     const text = await open("/form");
     await type("t", "привет")(text.sid);
@@ -469,10 +530,12 @@ try {
     const mid = await open("/plain");
     let w = await worker();
     manifest({ version: "9.9.1" });
-    await play(mid.sid, PULL, { ack: false });
+    await play(mid.sid, PULL, { ack: false, lift: 0 });
     t = await ev(w, "busy()");
     await ev(w, "fresh()");
     ok("во время жеста расширение не перезагружается", t === true && (await version(mid)) !== "9.9.1", t);
+    await sleep(400);
+    await up(mid.sid);
     ok("и жест доводится до конца", await reloaded(mid));
     const got = await until(async () => (await version(plain)) === "9.9.1", 90000);
     ok("новая версия включилась сама, открытая вкладка получила её без обновления", got, await version(plain));
@@ -480,7 +543,7 @@ try {
     ok("список выключенных сайтов цел", (await world(plain, "chrome.storage.local.get('off').then(x=>x.off.join())")) === "b.test");
     await sleep(1500);
     await b.send("Page.bringToFront", {}, plain.sid);
-    await play(plain.sid, PART_WAY, { ack: false });
+    await play(plain.sid, PART_WAY, { ack: false, lift: 0 });
     t = await until(() => rings(plain), 200);
     ok("круг один", t === 1, t);
     await sleep(1300);
@@ -501,10 +564,36 @@ try {
       await until(async () => (await version(twice)) === v, 90000);
     }
     await sleep(1500);
-    await play(twice.sid, PART_WAY, { ack: false });
+    await play(twice.sid, PART_WAY, { ack: false, lift: 0 });
     t = await until(() => rings(twice), 200);
     ok("после двух обновлений подряд круг один", (await version(twice)) === "9.9.3" && t === 1, [await version(twice), t]);
     for (const q of [plain, text, empty, off, mid, twice]) await q.close();
+  }
+  if (PART === 10) {
+    console.log("— настоящий scrollend");
+    const go = (q, yDistance, speed) => b.send("Input.synthesizeScrollGesture", { x: X, y: Y, yDistance, speed, gestureSourceType: "mouse", preventFling: true }, q.sid).catch(() => {});
+    for (const path of ["/plain", "/short"]) {
+      p = await open(path);
+      void go(p, 500, 500);
+      await sleep(850);
+      s = [(await ring(p.sid))?.o === 1, await p.loads(), await areas(p.sid)];
+      ok("тянут: круг полный, обновления нет, " + path, s.join() === "true,1,1", s);
+      ok("жест кончился: обновилась", await until(async () => (await p.loads()) > 1, 2500));
+      await p.close();
+    }
+    p = await open("/plain");
+    await go(p, 60, 300);
+    await sleep(500);
+    ok("чуть потянули: не обновилась, области не осталось", (await p.loads()) === 1 && !(await areas(p.sid)) && !(await ring(p.sid)), [await p.loads(), await areas(p.sid)]);
+    await go(p, -400, 800);
+    await sleep(300);
+    ok("после этого страница прокручивается", Math.abs((await ev(p.sid, "scrollY")) - 400) < 30, await ev(p.sid, "scrollY"));
+    await ev(p.sid, "scrollTo(0,0)");
+    await sleep(1100);
+    await go(p, -400, 800);
+    await sleep(300);
+    ok("сверху вниз прокрутка обычная", Math.abs((await ev(p.sid, "scrollY")) - 400) < 30, await ev(p.sid, "scrollY"));
+    await p.close();
   }
   ok("ошибок нет", errors.length === 0, errors);
 } catch (e) {
